@@ -1,10 +1,10 @@
-=== ApiroSync Product Sync for WooCommerce ===
+=== Apiro Product Sync for WooCommerce – REST API Product Import ===
 Contributors: fakhrulalam16
 Tags: woocommerce, import, rest api, product sync, products
 Requires at least: 6.0
 Tested up to: 7.0
 Requires PHP: 8.0
-Stable tag: 1.0.0
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,7 +12,7 @@ Connect multiple REST APIs simultaneously, each fully isolated, and import produ
 
 == Description ==
 
-ApiroSync Product Sync for WooCommerce connects external REST APIs that provide product data and imports those products into your WooCommerce store. It supports multiple API connections at the same time, with each connection acting as an isolated channel.
+Apiro Product Sync for WooCommerce connects external REST APIs that provide product data and imports those products into your WooCommerce store. It supports multiple API connections at the same time, with each connection acting as an isolated channel.
 
 Features:
 
@@ -49,6 +49,12 @@ Webhook endpoints require a saved webhook secret for the connection. Requests wi
 1. The main dashboard showing API connections and syncing status.
 
 == Changelog ==
+
+= 1.0.2 =
+* Rename plugin and bump version to 1.0.2.
+
+= 1.0.1 =
+* Minor updates.
 
 = 1.0.0 =
 * Initial WordPress.org release.
