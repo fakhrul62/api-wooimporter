@@ -40,7 +40,7 @@ class APIROSYNC_Field_Mapper {
     public static function analyze( $raw_data ): array {
         if ( is_string( $raw_data ) ) $raw_data = json_decode( $raw_data, true );
         if ( ! is_array( $raw_data ) ) {
-            return [ 'error' => 'API returned invalid data  not a JSON object or array.' ];
+            return [ 'error' => 'The API did not return a JSON object or array.' ];
         }
         [ $products_key, $products ] = self::find_products_array( $raw_data );
         if ( empty( $products ) ) {
@@ -85,10 +85,11 @@ class APIROSYNC_Field_Mapper {
                     'score' => $score
                 ];
             }
+            return; // Lists inside an item (variants, images) are not the product list.
         }
         
         foreach ( $data as $key => $value ) {
-            if ( is_array( $value ) && ! isset( $value[0] ) ) { // only walk associative arrays (objects)
+            if ( is_array( $value ) && ( ! isset( $value[0] ) || is_array( $value[0] ) ) ) { // objects, and lists of objects
                 $new_path = $path === '' ? (string) $key : $path . '.' . $key;
                 self::walk_for_candidates( $value, $candidates, $depth + 1, $max_depth, $new_path );
             }

@@ -94,7 +94,8 @@ class APIROSYNC_Scheduler {
         $ts   = wp_next_scheduled( self::HOOK_PREFIX . $id );
         if ( ! $ts ) return 'Not scheduled';
         $diff = $ts - time();
-        if ( $diff < 0 ) return 'Overdue';
+        if ( $diff < -5 * MINUTE_IN_SECONDS ) return 'Overdue';
+        if ( $diff <= 0 ) return 'Due now';
         $mins = round( $diff / 60 );
         if ( $mins < 60 ) return "In {$mins} min";
         return 'In ' . round( $mins / 60, 1 ) . ' hr';

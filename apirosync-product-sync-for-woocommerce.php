@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Apiro Product Sync for WooCommerce – REST API Product Import
  * Description: Connect multiple REST APIs simultaneously, each fully isolated, and import products into WooCommerce automatically.
- * Version:     1.0.2
+ * Version:     1.1.0
  * Author:      Fakhrul Alam
  * License:     GPL-2.0+
  * License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
     exit;
 }
 
-define( 'APIROSYNC_VERSION', '1.0.2' );
+define( 'APIROSYNC_VERSION', '1.1.0' );
 define( 'APIROSYNC_FILE', __FILE__ );
 define( 'APIROSYNC_DIR', plugin_dir_path( __FILE__ ) );
 define( 'APIROSYNC_URL', plugin_dir_url( __FILE__ ) );
@@ -38,6 +38,7 @@ require_once APIROSYNC_DIR . 'includes/class-apirosync-ajax.php';
 add_action(
     'plugins_loaded',
     function() {
+        APIROSYNC_Connection_Manager::maybe_upgrade();
         APIROSYNC_Connection_Manager::get_instance();
         APIROSYNC_Scheduler::get_instance();
         APIROSYNC_Admin::get_instance();

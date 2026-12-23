@@ -72,7 +72,10 @@ class APIROSYNC_Ajax {
             } elseif ( is_int( $value ) || is_float( $value ) ) {
                 $clean[ $clean_key ] = $value;
             } else {
-                $clean[ $clean_key ] = sanitize_text_field( (string) $value );
+                $text = (string) $value;
+                $safe = sanitize_text_field( $text );
+                // Adjustments such as adding " (new)" need the space at the edge.
+                $clean[ $clean_key ] = 'arg' === $clean_key && '' !== $safe ? ( ' ' === $text[0] ? ' ' : '' ) . $safe . ( ' ' === substr( $text, -1 ) ? ' ' : '' ) : $safe;
             }
         }
 
@@ -118,6 +121,7 @@ class APIROSYNC_Ajax {
         $conns = APIROSYNC_Connection_Manager::all();
         $list = [];
         foreach ($conns as $id => $data) {
+            $data = APIROSYNC_Connection_Manager::for_browser( $data );
             $data['id'] = $id;
             $list[] = $data;
         }
@@ -188,7 +192,9 @@ class APIROSYNC_Ajax {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Nonce verified above.
             if ( isset( $_POST[ $f ] ) ) {
                 // phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Nonce is verified above and the value is sanitized by field type.
-                $settings[ $f ] = $this->sanitize_connection_value( $f, wp_unslash( $_POST[ $f ] ) );
+                $value = $this->sanitize_connection_value( $f, wp_unslash( $_POST[ $f ] ) );
+                if ( $value === APIROSYNC_Connection_Manager::MASK && in_array( $f, APIROSYNC_Connection_Manager::SECRETS, true ) ) continue;
+                $settings[ $f ] = $value;
             }
         }
 
@@ -316,6 +322,7 @@ class APIROSYNC_Ajax {
         $conns = APIROSYNC_Connection_Manager::all();
         $list = [];
         foreach ( $conns as $id => $data ) {
+            $data = APIROSYNC_Connection_Manager::for_browser( $data );
             $data['id'] = $id;
             $data['wc_count'] = APIROSYNC_Importer::count_imported( $id );
             $data['next_run'] = APIROSYNC_Scheduler::next_run( $id );

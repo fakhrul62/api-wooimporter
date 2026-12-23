@@ -20,6 +20,11 @@ class APIROSYNC_Connection_Manager {
     const CONN_KEY   = 'apirosync_conn_';          // prefix + id
     const LOG_KEY    = 'apirosync_conn_logs_';     // prefix + id
 
+    /** Credentials: encrypted in the database, masked in the browser. */
+    const SECRETS       = [ 'api_bearer', 'api_basic_pass', 'api_key_value', 'webhook_secret' ];
+    const MASK          = '********';
+    const CIPHER_PREFIX = 'apirosync:enc:';
+
     public static function get_instance() {
         if ( ! self::$instance ) self::$instance = new self();
         return self::$instance;
@@ -64,6 +69,7 @@ class APIROSYNC_Connection_Manager {
             'import_status'    => 'idle',
             'import_processed' => 0,
             'import_total'     => 0,
+            'import_last_page' => '',       // fingerprint of the last imported page
             'field_transforms' => [],
         ];
     }
@@ -96,7 +102,7 @@ class APIROSYNC_Connection_Manager {
         $data    = self::defaults();
         $data['label'] = $label ?: 'New API Connection';
 
-        update_option( self::CONN_KEY . $id, $data );
+        self::store( $id, $data );
 
         $index       = self::get_index();
         $index[ $id ] = $data['label'];
@@ -109,7 +115,47 @@ class APIROSYNC_Connection_Manager {
     public static function get( string $id ): ?array {
         $data = get_option( self::CONN_KEY . $id, null );
         if ( $data === null ) return null;
-        return wp_parse_args( $data, self::defaults() );
+        $data = wp_parse_args( $data, self::defaults() );
+        foreach ( self::SECRETS as $key ) {
+            $data[ $key ] = self::decrypt( (string) $data[ $key ] );
+        }
+        return $data;
+    }
+
+    /** Settings that are safe to send to the browser: saved credentials become a mask. */
+    public static function for_browser( array $data ): array {
+        foreach ( self::SECRETS as $key ) {
+            if ( ! empty( $data[ $key ] ) ) $data[ $key ] = self::MASK;
+        }
+        return $data;
+    }
+
+    private static function store( string $id, array $data ): void {
+        foreach ( self::SECRETS as $key ) {
+            $data[ $key ] = self::encrypt( (string) ( $data[ $key ] ?? '' ) );
+        }
+        update_option( self::CONN_KEY . $id, $data );
+    }
+
+    private static function encryption_key(): string {
+        return hash( 'sha256', wp_salt( 'auth' ) . wp_salt( 'secure_auth' ), true );
+    }
+
+    private static function encrypt( string $value ): string {
+        if ( $value === '' || strpos( $value, self::CIPHER_PREFIX ) === 0 || ! function_exists( 'openssl_encrypt' ) ) {
+            return $value;
+        }
+        $iv     = random_bytes( 16 );
+        $cipher = openssl_encrypt( $value, 'aes-256-cbc', self::encryption_key(), OPENSSL_RAW_DATA, $iv );
+        return $cipher === false ? $value : self::CIPHER_PREFIX . base64_encode( $iv . $cipher );
+    }
+
+    private static function decrypt( string $value ): string {
+        if ( strpos( $value, self::CIPHER_PREFIX ) !== 0 ) return $value;
+        $raw = base64_decode( substr( $value, strlen( self::CIPHER_PREFIX ) ), true );
+        if ( ! is_string( $raw ) || strlen( $raw ) <= 16 || ! function_exists( 'openssl_decrypt' ) ) return '';
+        $plain = openssl_decrypt( substr( $raw, 16 ), 'aes-256-cbc', self::encryption_key(), OPENSSL_RAW_DATA, substr( $raw, 0, 16 ) );
+        return is_string( $plain ) ? $plain : '';
     }
 
     /** Retrieve all full connection settings keyed by connection ID. */
@@ -128,15 +174,18 @@ class APIROSYNC_Connection_Manager {
 
     /** Save / update a connection's settings. */
     public static function save( string $id, array $data ): bool {
-        $existing = self::get( $id );
+        // Work on the stored (encrypted) values so unrelated saves never touch credentials.
+        $existing = get_option( self::CONN_KEY . $id, null );
         if ( $existing === null ) return false;
+        $existing = wp_parse_args( $existing, self::defaults() );
 
         foreach ( $data as $k => $v ) {
+            if ( $v === self::MASK && in_array( $k, self::SECRETS, true ) ) continue; // unchanged in the form
             if ( array_key_exists( $k, self::defaults() ) ) {
                 $existing[ $k ] = $v;
             }
         }
-        update_option( self::CONN_KEY . $id, $existing );
+        self::store( $id, $existing );
 
         // Keep label in index in sync
         $index = self::get_index();
@@ -169,7 +218,7 @@ class APIROSYNC_Connection_Manager {
         $source['last_sync']       = null;
         $source['last_sync_count'] = 0;
 
-        update_option( self::CONN_KEY . $new_id, $source );
+        self::store( $new_id, $source );
 
         $index         = self::get_index();
         $index[ $new_id ] = $source['label'];
@@ -232,6 +281,22 @@ class APIROSYNC_Connection_Manager {
     // 
     // Legacy migration
     // 
+
+    /** Once per version: encrypt credentials that earlier versions saved as plain text. */
+    public static function maybe_upgrade(): void {
+        if ( get_option( 'apirosync_version' ) === APIROSYNC_VERSION ) return;
+
+        foreach ( array_keys( self::get_index() ) as $id ) {
+            self::save( (string) $id, [] );
+        }
+
+        $legacy = get_option( 'apirosync_settings', null );
+        if ( is_array( $legacy ) && ! empty( $legacy['_migrated'] ) ) {
+            update_option( 'apirosync_settings', array_diff_key( $legacy, array_flip( self::SECRETS ) ) );
+        }
+
+        update_option( 'apirosync_version', APIROSYNC_VERSION );
+    }
 
     /** If old single-connection settings exist, import them as connection #1. */
     public static function maybe_migrate_legacy(): void {

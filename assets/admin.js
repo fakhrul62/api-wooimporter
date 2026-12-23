@@ -29,7 +29,7 @@
     function hideNotice(sel) { $(sel).hide(); }
 
     function spin($btn, on) {
-        if (on) $btn.data('orig', $btn.html()).html('<span class="apirosync-spinner"></span> Working').prop('disabled', true);
+        if (on) $btn.data('orig', $btn.html()).html('<span class="apirosync-spinner"></span> Working…').prop('disabled', true);
         else     $btn.html($btn.data('orig') || '').prop('disabled', false);
     }
 
@@ -59,8 +59,9 @@
 
     function humanTime(mysqlDate) {
         if (!mysqlDate) return 'Never';
-        const d = new Date(mysqlDate.replace(' ','T'));
-        const diff = Math.floor((Date.now() - d.getTime()) / 1000);
+        // Saved in the site's time zone, which is often not the browser's.
+        const saved = Date.parse(mysqlDate.replace(' ','T') + 'Z') - (Number(APIROSYNC.utc_offset) || 0) * 1000;
+        const diff = Math.floor((Date.now() - saved) / 1000);
         if (diff < 60)   return 'Just now';
         if (diff < 3600) return Math.floor(diff/60) + ' min ago';
         if (diff < 86400) return Math.floor(diff/3600) + ' hr ago';
@@ -72,7 +73,7 @@
      */
 
     function loadConnections() {
-        ajax('apirosync_get_dashboard').done(function(res) {
+        return ajax('apirosync_get_dashboard').done(function(res) {
             if (!res.success) return;
             allConns = res.data.connections || [];
             renderSidebar();
@@ -81,17 +82,16 @@
 
     function renderSidebar() {
         const $list = $('#apirosync-conn-list');
-        $('#apirosync-conn-count-pill').text(allConns.length + ' connection' + (allConns.length !== 1 ? 's' : ''));
-
+        
         if (!allConns.length) {
-            $list.html('<div class="apirosync-sidebar-loading">No connections yet.<br>Click  to add one.</div>');
+            $list.html('<div class="apirosync-sidebar-loading">No connections yet.<br>Use + to add one.</div>');
             return;
         }
         let html = '';
         allConns.forEach(function(c) {
-            const sync  = `<div class="apirosync-sync-dot ${c.sync_enabled?'active':''}" title="Auto-sync ${c.sync_enabled?'on':'off'}"></div>`;
+            const sync  = `<div class="apirosync-sync-dot ${c.sync_enabled?'active':''}" ></div><span class="apirosync-conn-item-count">Auto sync ${c.sync_enabled?'on':'off'}</span>`;
             const count = `<span class="apirosync-conn-item-count">${Number.parseInt(c.wc_count, 10) || 0} products</span>`;
-            const url   = c.api_url ? c.api_url.replace(/^https?:\/\//,'').substring(0,30)+'' : 'Not configured';
+            const url   = c.api_url ? c.api_url.replace(/^https?:\/\//,'').substring(0,34) : 'Not configured';
             html += `
             <div class="apirosync-conn-item${c.id===activeConnId?' active':''}" data-id="${esc(c.id)}">
               <div class="apirosync-conn-item-info">
@@ -156,7 +156,7 @@
         $('#apirosync-api-extra-params').val(conn.api_extra_params || '');
         $('#apirosync-api-body').val(conn.api_body || '');
         $('#apirosync-webhook-secret').val(conn.webhook_secret || '');
-        $('#apirosync-webhook-url').val(conn.id ? window.location.origin + '/wp-json/apirosync/v1/webhook/' + conn.id : '');
+        $('#apirosync-webhook-url').val(conn.id ? APIROSYNC.webhook_url + conn.id : '');
 
         // Options tab
         $('#apirosync-publish-status').val(conn.publish_status || 'publish');
@@ -185,7 +185,7 @@
         hideNotice('#apirosync-import-result');
 
         // Reset mapping and products pane
-        $('#apirosync-mapping-table-wrap').html('<div class="apirosync-map-loading"><span>Run Auto-Detect or configure your API first.</span></div>');
+        $('#apirosync-mapping-table-wrap').html('<div class="apirosync-map-loading"><span>Choose Auto-Detect Fields to match the API to your products.</span></div>');
         $('#apirosync-sample-card').hide();
         $('#apirosync-products-grid').html(`<div class="apirosync-products-empty">${brandIconHtml()}<div>Click <strong>Refresh</strong> to fetch products.</div></div>`);
         $('#apirosync-product-count').text('');
@@ -195,13 +195,30 @@
        ADD / DELETE / DUPLICATE
      */
 
+    // One dialog, reused. onSave runs only when the user confirms.
+    function openDialog(opts, onSave) {
+        const dialog = document.getElementById('apirosync-dialog');
+        $('#apirosync-dialog-title').text(opts.title);
+        $('#apirosync-dialog-desc').text(opts.desc);
+        $('#apirosync-dialog-body').html(opts.body);
+        $('#apirosync-dialog-ok').text(opts.ok);
+        dialog.returnValue = '';
+        dialog.onclose = () => { if (dialog.returnValue === 'ok') onSave(); };
+        dialog.showModal();
+    }
+
     function addConnection() {
-        const label = prompt('Connection name:', 'New API Connection');
-        if (label === null) return;
-        ajax('apirosync_create_connection', { label: label || 'New API Connection' }).done(function(res) {
+        openDialog({
+            title: 'Add a connection',
+            desc:  'Give it a name you will recognise, such as the supplier.',
+            body:  '<div class="apirosync-field"><label for="apirosync-new-name">Name</label><input type="text" id="apirosync-new-name" required></div>',
+            ok:    'Add connection',
+        }, function() {
+            const label = $('#apirosync-new-name').val().trim();
+        ajax('apirosync_create_connection', { label }).done(function(res) {
             if (!res.success) return alert('Error: ' + res.data.message);
-            loadConnections();
-            setTimeout(() => selectConnection(res.data.id), 400);
+            loadConnections().done(() => selectConnection(res.data.id));
+        });
         });
     }
 
@@ -224,8 +241,7 @@
         if (!activeConnId) return;
         connAjax('apirosync_duplicate_connection').done(function(res) {
             if (!res.success) return alert('Error: ' + res.data.message);
-            loadConnections();
-            setTimeout(() => selectConnection(res.data.id), 400);
+            loadConnections().done(() => selectConnection(res.data.id));
         });
     });
 
@@ -269,14 +285,14 @@
         const $btn = $(this);
         const fields = getConnectionFields();
         if (!fields.api_url) {
-            showNotice('#apirosync-analysis-result', ' Please enter the API Endpoint URL.', 'warning');
+            showNotice('#apirosync-analysis-result', 'Please enter the API Endpoint URL.', 'warning');
             return;
         }
         spin($btn, true);
         connAjax('apirosync_analyze_api', fields)
             .done(function(res) {
                 if (!res.success) {
-                    showNotice('#apirosync-analysis-result', ' ' + res.data.message, 'error');
+                    showNotice('#apirosync-analysis-result', res.data.message, 'error');
                     return;
                 }
                 const d = res.data;
@@ -285,10 +301,10 @@
                 const productsKey = d.products_key === '__root__' ? 'root array' : '"' + esc(d.products_key) + '"';
                 let html = `Connected! Found <strong>${totalFound}</strong> products in <code>${productsKey}</code>. `;
                 html += `Auto-detected <strong>${Object.keys(d.map).length}</strong> field mappings. `;
-                html += `<a href="#" class="apirosync-goto-map"> Review Mapping</a>`;
+                html += `<a href="#" class="apirosync-goto-map">Review mapping</a>`;
                 showNoticeHtml('#apirosync-analysis-result', html, 'success');
             })
-            .fail(() => showNotice('#apirosync-analysis-result', ' AJAX error  check your browser console.', 'error'))
+            .fail(() => showNotice('#apirosync-analysis-result', 'The request failed. Check your browser console.', 'error'))
             .always(() => spin($btn, false));
     });
 
@@ -305,7 +321,7 @@
             label:     $('#apirosync-conn-label').val().trim(),
             ...getConnectionFields(),
         }).done(function(res) {
-            showNotice('#apirosync-analysis-result', res.success ? ' Connection saved.' : ' ' + res.data.message, res.success ? 'success' : 'error');
+            showNotice('#apirosync-analysis-result', res.success ? 'Connection saved.' : res.data.message, res.success ? 'success' : 'error');
             if (res.success) loadConnections();
         }).always(() => spin($btn, false));
     });
@@ -326,7 +342,8 @@
             perpage_param:    $('#apirosync-perpage-param').val().trim(),
             perpage_size:     $('#apirosync-perpage-size').val().trim(),
         }).done(function(res) {
-            showNotice('#apirosync-options-notice', res.success ? ' Options saved.' : ' ' + res.data.message, res.success ? 'success' : 'error');
+            showNotice('#apirosync-options-notice', res.success ? 'Options saved.' : res.data.message, res.success ? 'success' : 'error');
+            if (res.success) loadConnections();
         }).always(() => spin($btn, false));
     });
 
@@ -337,7 +354,7 @@
         const $btn = $(this);
         spin($btn, true);
         connAjax('apirosync_delete_imported').done(function(res) {
-            showNotice('#apirosync-options-notice', res.success ? ' ' + res.data.message : ' ' + res.data.message, res.success ? 'success' : 'error');
+            showNotice('#apirosync-options-notice', res.data.message, res.success ? 'success' : 'error');
             if (res.success) loadConnections();
         }).always(() => spin($btn, false));
     });
@@ -354,7 +371,7 @@
 
     function autoMap(forceRefetch) {
         const $wrap = $('#apirosync-mapping-table-wrap');
-        $wrap.html('<div class="apirosync-map-loading"> Analyzing API</div>');
+        $wrap.html('<div class="apirosync-map-loading">Reading the API…</div>');
 
         if (apirosync_analysis && !forceRefetch) {
             renderMappingTable(apirosync_analysis);
@@ -364,7 +381,7 @@
         const fields = getConnectionFields();
         if (!fields.api_url && activeConn) fields.api_url = activeConn.api_url || '';
         if (!fields.api_url) {
-            $wrap.html('<div class="apirosync-map-loading"> Configure your API connection first.</div>');
+            $wrap.html('<div class="apirosync-map-loading">Add your API address first.</div>');
             return;
         }
 
@@ -377,7 +394,7 @@
                 apirosync_analysis = res.data;
                 renderMappingTable(res.data);
             })
-            .fail(() => $wrap.html('<div class="apirosync-map-loading"> AJAX error.</div>'));
+            .fail(() => $wrap.html('<div class="apirosync-map-loading">The request failed. Try again.</div>'));
     }
 
     function renderMappingTable(data) {
@@ -391,24 +408,23 @@
 
         for (const [wcKey, meta] of Object.entries(wcFields)) {
             const selected   = effectiveMap[wcKey] || '';
-            const required   = meta.required ? '<span class="apirosync-required-badge">REQUIRED</span>' : '';
-            const confidence = selected ? (map[wcKey] === selected ? ' Auto' : ' Manual') : '';
+            const required   = meta.required ? '<span class="apirosync-required-badge">Required</span>' : '';
+            const confidence = selected ? (map[wcKey] === selected ? 'Matched' : 'Set by you') : '';
             const confClass  = selected && map[wcKey] === selected ? 'apirosync-map-confidence' : '';
 
             html += `<tr>
-              <td class="apirosync-wc-field">${meta.label}${required}</td>
+              <td class="apirosync-wc-field">${esc(meta.label.replace(' (required)',''))}${required}</td>
               <td>
                 <select class="apirosync-map-select" data-wc="${wcKey}">
-                  <option value=""> skip </option>`;
+                  <option value="">Not imported</option>`;
             for (const k of all_keys) {
                 html += `<option value="${esc(k)}"${k === selected ? ' selected' : ''}>${esc(k)}</option>`;
             }
             const hasTransforms = effectiveMap[wcKey] && activeConn && activeConn.field_transforms && activeConn.field_transforms[wcKey] && activeConn.field_transforms[wcKey].length > 0;
-            const btnColor = hasTransforms ? '#6366f1' : 'inherit';
             html += `</select>
-            <button class="apirosync-btn-icon-primary apirosync-btn-transform" data-wc="${wcKey}" title="Add transforms" style="color:${btnColor};border:1px solid #ccc;background:#f9f9f9;border-radius:4px;padding:2px 6px;margin-left:4px;cursor:pointer;"></button>
+            <button type="button" class="apirosync-btn ghost small apirosync-btn-transform${hasTransforms ? ' on' : ''}" data-wc="${wcKey}">${hasTransforms ? 'Adjusted' : 'Adjust'}</button>
             </td>
-              <td class="${confClass}" style="font-size:11px;">${confidence}</td>
+              <td class="apirosync-map-status ${confClass}">${confidence}</td>
             </tr>`;
         }
         html += '</tbody></table>';
@@ -434,7 +450,7 @@
             if (val) map[wc] = val;
         });
         if (!map.external_id && !map.title) {
-            showNotice('#apirosync-map-notice', ' Map at least "External ID" or "Product Title".', 'warning');
+            showNotice('#apirosync-map-notice', 'Map at least "External ID" or "Product Title".', 'warning');
             return;
         }
         spin($btn, true);
@@ -442,31 +458,61 @@
             field_map:    JSON.stringify(map),
             products_key: window.apirosync_productsKey || 'auto',
         }).done(function(res) {
-            showNotice('#apirosync-map-notice', res.success ? ' Field mapping saved!' : ' ' + res.data.message, res.success ? 'success' : 'error');
+            showNotice('#apirosync-map-notice', res.success ? 'Field mapping saved!' : res.data.message, res.success ? 'success' : 'error');
             if (res.success && activeConn) activeConn.field_map = map;
         }).always(() => spin($btn, false));
     });
 
-    $(document).on('click', '.apirosync-btn-transform', function(e) {
-        e.preventDefault();
+    // Value adjustments, in the same order as APIROSYNC_Transformer.
+    const RULES = {
+        multiply:      ['Multiply by', '1.2'],
+        divide:        ['Divide by', '100'],
+        round:         ['Round to decimals', '2'],
+        prepend:       ['Add before', ''],
+        append:        ['Add after', ''],
+        regex_replace: ['Replace (pattern|new text)', 'old|new'],
+        uppercase:     ['Make uppercase', null],
+        lowercase:     ['Make lowercase', null],
+        strip_html:    ['Remove HTML', null],
+    };
+
+    function ruleRow(rule = {}) {
+        const type = RULES[rule.type || rule.transform] ? (rule.type || rule.transform) : 'multiply';
+        const arg  = rule.arg ?? rule.factor ?? '';
+        const options = Object.entries(RULES).map(([key, [label]]) => `<option value="${key}"${key === type ? ' selected' : ''}>${esc(label)}</option>`).join('');
+        return `<div class="apirosync-rule"><select aria-label="Adjustment">${options}</select><input type="text" aria-label="Value" value="${esc(arg)}" placeholder="${esc(RULES[type][1] || '')}"${RULES[type][1] === null ? ' hidden' : ''}><button type="button" class="apirosync-btn ghost small apirosync-rule-remove">Remove</button></div>`;
+    }
+
+    $(document).on('click', '.apirosync-rule-remove', function() { $(this).closest('.apirosync-rule').remove(); });
+    $(document).on('click', '#apirosync-rule-add', function() { $('#apirosync-rules').append(ruleRow()); });
+    $(document).on('change', '.apirosync-rule select', function() {
+        const hint = RULES[$(this).val()][1];
+        $(this).next('input').prop('hidden', hint === null).attr('placeholder', hint || '');
+    });
+
+    $(document).on('click', '.apirosync-btn-transform', function() {
+        if (!activeConn) return;
         const wcKey = $(this).data('wc');
-        const transforms = activeConn && activeConn.field_transforms ? activeConn.field_transforms[wcKey] || [] : [];
-        const json = prompt('Enter transform rules as JSON array (e.g. [{"type":"multiply","arg":"1.2"}]):', JSON.stringify(transforms));
-        if (json !== null) {
-            try {
-                const parsed = JSON.parse(json || '[]');
-                if (!activeConn.field_transforms) activeConn.field_transforms = {};
-                activeConn.field_transforms[wcKey] = parsed;
-                connAjax('apirosync_save_transforms', { field_transforms: JSON.stringify(activeConn.field_transforms) })
-                    .done(res => {
-                        showNotice('#apirosync-map-notice', res.success ? ' Transforms saved!' : ' Error', res.success ? 'success' : 'error');
-                        if (res.success && parsed.length > 0) $(this).css('color', '#6366f1');
-                        else $(this).css('color', 'inherit');
-                    });
-            } catch(e) {
-                alert('Invalid JSON format. Must be an array of objects.');
-            }
-        }
+        const $btn  = $(this);
+        // PHP sends an empty list as [], which would drop named keys.
+        const all   = Object.assign({}, activeConn.field_transforms);
+        const rules = all[wcKey] && all[wcKey].length ? all[wcKey] : [{}];
+        openDialog({
+            title: 'Adjust: ' + APIROSYNC.wc_fields[wcKey].label.replace(' (required)', ''),
+            desc:  'Applied from top to bottom each time a product is imported.',
+            body:  `<div id="apirosync-rules">${rules.map(ruleRow).join('')}</div><button type="button" class="apirosync-btn ghost small" id="apirosync-rule-add">Add another</button>`,
+            ok:    'Save adjustments',
+        }, function() {
+            all[wcKey] = $('#apirosync-rules .apirosync-rule').get().map(function(row) {
+                return { type: $(row).find('select').val(), arg: $(row).find('input').val() };
+            }).filter(rule => RULES[rule.type][1] === null || rule.arg !== '');
+            connAjax('apirosync_save_transforms', { field_transforms: JSON.stringify(all) }).done(function(res) {
+                showNotice('#apirosync-map-notice', res.success ? 'Adjustments saved.' : res.data.message, res.success ? 'success' : 'error');
+                if (!res.success) return;
+                activeConn.field_transforms = all;
+                $btn.toggleClass('on', all[wcKey].length > 0).text(all[wcKey].length ? 'Adjusted' : 'Adjust');
+            });
+        });
     });
 
     /* 
@@ -475,7 +521,7 @@
 
     function loadPreview() {
         const $grid = $('#apirosync-products-grid');
-        $grid.html(`<div class="apirosync-products-empty">${brandIconHtml()}<div>Fetching products</div></div>`);
+        $grid.html(`<div class="apirosync-products-empty">${brandIconHtml()}<div>Fetching products…</div></div>`);
         hideNotice('#apirosync-import-result');
 
         connAjax('apirosync_fetch_preview').done(function(res) {
@@ -487,7 +533,7 @@
             $('#apirosync-product-count').text(allProducts.length + ' products');
             renderProducts(allProducts);
         }).fail(() => {
-            $grid.html(`<div class="apirosync-products-empty">${brandIconHtml()}<div>AJAX error loading preview.</div></div>`);
+            $grid.html(`<div class="apirosync-products-empty">${brandIconHtml()}<div>The preview could not be loaded. Try again.</div></div>`);
         });
     }
 
@@ -498,13 +544,13 @@
         }
         let html = '<div class="apirosync-products-grid-inner">';
         products.forEach(function(p, i) {
-            const imported = p.imported ? '<div class="apirosync-imported-tag"> Imported</div>' : '';
+            const imported = p.imported ? '<div class="apirosync-imported-tag">Imported</div>' : '';
             const imageUrl = safeHttpUrl(p.image);
             const imgHtml  = imageUrl
                 ? `<img class="apirosync-product-image" src="${esc(imageUrl)}" loading="lazy" alt="">`
                 : '<div class="apirosync-product-no-img"></div>';
             const numericPrice = Number.parseFloat(p.price);
-            const price = Number.isFinite(numericPrice) ? `<span class="apirosync-product-price">$${numericPrice.toFixed(2)}</span>` : '';
+            const price = Number.isFinite(numericPrice) ? `<span class="apirosync-product-price">${esc(APIROSYNC.currency)}${numericPrice.toFixed(2)}</span>` : '';
             const cat   = p.cat ? `<span class="apirosync-product-cat">${esc(p.cat)}</span>` : '';
             const stock = p.stock !== '' && p.stock !== null ? `<span class="apirosync-product-stock">Stock: ${esc(p.stock)}</span>` : '';
             html += `
@@ -601,21 +647,21 @@
         const $label    = $('.apirosync-progress-label');
         $progress.show();
         $fill.css('width','10%');
-        $label.text('Starting background import');
+        $label.text('Starting the import…');
         hideNotice('#apirosync-import-result');
 
         connAjax(action, extra)
             .done(function(res) {
                 if (!res.success) {
                     $label.text('Failed to start.');
-                    showNotice('#apirosync-import-result', ' ' + res.data.message, 'error');
+                    showNotice('#apirosync-import-result', res.data.message, 'error');
                     return;
                 }
                 showNotice('#apirosync-import-result', res.data.message, 'success');
                 if (pollInterval) clearInterval(pollInterval);
                 pollInterval = setInterval(pollProgress, 2000);
             })
-            .fail(() => showNotice('#apirosync-import-result', ' AJAX error.', 'error'));
+            .fail(() => showNotice('#apirosync-import-result', 'The request failed. Try again.', 'error'));
     }
 
     /* 
@@ -630,7 +676,7 @@
             sync_enabled:  $('#apirosync-sync-enabled').is(':checked') ? '1' : '0',
             sync_interval: $('#apirosync-sync-interval').val(),
         }).done(function(res) {
-            showNotice('#apirosync-schedule-notice', res.success ? ' Schedule saved.' : ' ' + res.data.message, res.success ? 'success' : 'error');
+            showNotice('#apirosync-schedule-notice', res.success ? 'Schedule saved.' : res.data.message, res.success ? 'success' : 'error');
             if (res.success) loadConnections();
         }).always(() => spin($btn, false));
     });
@@ -642,11 +688,11 @@
         connAjax('apirosync_run_import')
             .done(function(res) {
                 showNotice('#apirosync-schedule-notice',
-                    res.success ? ' ' + res.data.message : ' ' + res.data.message,
+                    res.data.message,
                     res.success ? 'success' : 'error');
                 if (res.success) { loadConnections(); }
             })
-            .fail(() => showNotice('#apirosync-schedule-notice', ' AJAX error.', 'error'))
+            .fail(() => showNotice('#apirosync-schedule-notice', 'The request failed. Try again.', 'error'))
             .always(() => spin($btn, false));
     });
 
@@ -671,7 +717,7 @@
         logs.forEach(function(log) {
             html += `<div class="apirosync-log-row ${esc(log.type)}">
               <span class="log-time">${esc(log.time)}</span>
-              <span class="log-badge ${esc(log.type)}">${esc((log.type||'').toUpperCase())}</span>
+              <span class="log-badge ${esc(log.type)}">${esc(log.type||'')}</span>
               <span class="log-msg">${esc(log.message)}</span>
             </div>`;
         });
@@ -716,12 +762,12 @@
             const imported = Number.parseInt(run.imported, 10) || 0;
             const updated = Number.parseInt(run.updated, 10) || 0;
             const failed = Number.parseInt(run.failed, 10) || 0;
-            html += `<div class="apirosync-log-row" style="display:flex;justify-content:space-between;align-items:center;padding:12px;border-bottom:1px solid #eee;">
+            html += `<div class="apirosync-log-row apirosync-history-row">
               <div>
-                  <span class="log-time" style="font-weight:600;color:#333;">${esc(humanTime(run.date))}</span>
-                  <span style="margin-left:15px;color:#666;">Imported: <strong>${imported}</strong>, Updated: <strong>${updated}</strong>, Failed: <strong>${failed}</strong></span>
+                  <span class="log-time">${esc(humanTime(run.date))}</span>
+                  <span class="log-msg">Imported: <strong>${imported}</strong>, Updated: <strong>${updated}</strong>, Failed: <strong>${failed}</strong></span>
               </div>
-              <button class="apirosync-btn danger-ghost apirosync-btn-rollback" data-run="${esc(run.id)}" style="padding:4px 8px;font-size:12px;">Rollback</button>
+              <button class="apirosync-btn danger-ghost small apirosync-btn-rollback" data-run="${esc(run.id)}">Roll back</button>
             </div>`;
         });
         $('#apirosync-history-list').html(html);
